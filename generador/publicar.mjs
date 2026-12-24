@@ -3,13 +3,16 @@
 // (.github/workflows/actualizar-readme.yml) and by the check of each pull request
 // (.github/workflows/comprobar-imagenes.yml). Node 20 or later, git, no dependencies.
 //
-//   node generador/publicar.mjs --stage DIR   copy to DIR/assets every image the site must have
+//   node generador/publicar.mjs --stage DIR --list FILE   copy to DIR/assets every image the site must
+//                                             have, and write to FILE the name and sha256 of each one
 //   node generador/publicar.mjs --readme      every image the READMEs ask the site for is there
-//   node generador/publicar.mjs --site        every image of the site is there
+//   node generador/publicar.mjs --site FILE   every image of that list is there
 //   node generador/publicar.mjs --failed      the site was not published: exits 1 if the READMEs need it
 //   ... --wait SECONDS                        keep asking that long for what does not answer well yet
 //
 // "There" means: status 200, no redirect, type image/svg+xml and the same bytes as in this repository.
+// --site reads the list of what was published instead of gathering the images again: a branch pushed
+// while the workflow runs has images that this run did not publish.
 //
 // The rule all of this protects: main never has a README that asks for an image that is not published.
 // So the site has more than today's images:
@@ -30,6 +33,7 @@ import { README_FILE } from "./construir.mjs";
 import { PAGES_URL, MAX_SVG, MAX_SITE, CHECK_TIMEOUT_MS, CHECK_AT_ONCE, CHECK_WAIT_S } from "./constantes.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const sha256 = (content) => crypto.createHash("sha256").update(content).digest("hex");
 const NAME = /^(?:en|es)-[a-z0-9-]+-([0-9a-f]{8})\.svg$/;
 
 // Why a file cannot be published, or null.
@@ -37,7 +41,7 @@ export function problemOf(name, content) {
   const m = NAME.exec(name);
   if (!m) return "not the name of a generated image";
   if (content.length > MAX_SVG) return `${content.length} bytes, the cap is ${MAX_SVG}`;
-  if (crypto.createHash("sha256").update(content).digest("hex").slice(0, 8) !== m[1]) return "its content does not match the hash in its name";
+  if (sha256(content).slice(0, 8) !== m[1]) return "its content does not match the hash in its name";
   return null;
 }
 
@@ -90,7 +94,7 @@ export const imagesOnSite = (readme) => [...new Set([...readme.matchAll(/(?:src|
 const readmeImages = () => [...new Set(Object.values(README_FILE).flatMap((f) => imagesOnSite(fs.readFileSync(path.join(root, f), "utf8"))))];
 
 // Asks for one image; returns what is wrong with the answer, or null.
-async function ask(url, expected) {
+async function ask(url, hash) {
   let res, body;
   try {
     res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(CHECK_TIMEOUT_MS), headers: { accept: "image/svg+xml" } });
@@ -101,11 +105,11 @@ async function ask(url, expected) {
   if (res.status !== 200) return `answered ${res.status}`;
   const type = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
   if (type !== "image/svg+xml") return `content type "${type}", expected "image/svg+xml"`;
-  return body.equals(expected) ? null : "different bytes from the ones in this repository";
+  return sha256(body) === hash ? null : "different bytes from the ones in this repository";
 }
 
-// Asks for every image of `wanted` (address to content), again and again until all answer well or the
-// time is up. Returns the ones that do not, with why.
+// Asks for every image of `wanted` (address to sha256), again and again until all answer well or the
+// time is up; the last time is when it is up. Returns the ones that do not, with why.
 export async function check(wanted, waitS) {
   const end = Date.now() + waitS * 1000;
   let left = [...wanted], pause = 2000;
@@ -114,10 +118,11 @@ export async function check(wanted, waitS) {
     await Promise.all(Array.from({ length: CHECK_AT_ONCE }, async () => {
       for (let item = queue.shift(); item; item = queue.shift()) { const why = await ask(item[0], item[1]); if (why) failed.push([...item, why]); }
     }));
-    if (!failed.length || Date.now() + pause > end) return failed.map(([url, , why]) => ({ url, why }));
-    await new Promise((r) => setTimeout(r, pause));
+    const remaining = end - Date.now();
+    if (!failed.length || remaining <= 0) return failed.map(([url, , why]) => ({ url, why }));
+    await new Promise((r) => setTimeout(r, Math.min(pause, remaining)));
     pause = Math.min(pause * 2, 30000);
-    left = failed.map(([url, content]) => [url, content]);
+    left = failed.map(([url, hash]) => [url, hash]);
   }
 }
 
@@ -134,22 +139,34 @@ async function main() {
     return;
   }
   if (mode[0] === "--readme" && !asked.length) { console.log("the README takes its images from this repository: it does not need the site"); return; }
-  const { images, skipped, bytes, now } = siteImages();
+  const value = (name, what) => { const v = args[args.indexOf(name) + 1]; if (!args.includes(name) || !v || v.startsWith("--")) throw new Error(`${name}: say the ${what}`); return v; };
   if (mode[0] === "--stage") {
-    const dir = args[args.indexOf("--stage") + 1];
-    if (!dir || dir.startsWith("--")) throw new Error("--stage: say the folder");
+    const dir = value("--stage", "folder"), list = value("--list", "file");
+    const { images, skipped, bytes, now } = siteImages();
     if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw new Error(`--stage: ${dir} is not empty`);
     fs.mkdirSync(path.join(dir, "assets"), { recursive: true });
     for (const [name, content] of images) fs.writeFileSync(path.join(dir, "assets", name), content);
+    fs.writeFileSync(list, [...images].map(([name, content]) => `${sha256(content)}  ${name}\n`).join(""));
     for (const s of skipped) console.log(`left out, ${s}`);
     console.log(`${images.size} images to publish, ${(bytes / 1048576).toFixed(1)} MB: ${now} of today and ${images.size - now} of the version before or of branches not merged yet`);
     return;
   }
-  const all = new Map([...images].map(([name, content]) => [`${PAGES_URL}assets/${name}`, content]));
-  const wanted = mode[0] === "--site" ? all : new Map(asked.map((url) => {
-    if (!all.has(url)) throw new Error(`the README asks for ${url}, which is not an image of this repository on its site`);
-    return [url, all.get(url)];
-  }));
+  const address = (name) => `${PAGES_URL}assets/${name}`;
+  let wanted;
+  if (mode[0] === "--site") {
+    const rows = fs.readFileSync(value("--site", "list of what was published"), "utf8").split("\n").filter(Boolean).map((l) => /^([0-9a-f]{64})  (\S+)$/.exec(l));
+    if (!rows.length || rows.some((m) => !m || !NAME.test(m[2]))) throw new Error("--site: that file is not a list of published images");
+    wanted = new Map(rows.map(([, hash, name]) => [address(name), hash]));
+  } else {
+    const assets = path.join(root, "assets");
+    const today = new Map(fs.readdirSync(assets).map((name) => [address(name), name]));
+    wanted = new Map(asked.map((url) => {
+      if (!today.has(url)) throw new Error(`the README asks for ${url}, which is not an image of this repository on its site`);
+      const name = today.get(url), content = fs.readFileSync(path.join(assets, name)), problem = problemOf(name, content);
+      if (problem) throw new Error(`assets/: ${name}: ${problem}`);
+      return [url, sha256(content)];
+    }));
+  }
   const failed = await check(wanted, wait);
   if (failed.length) throw new Error(`${failed.length} of ${wanted.size} images are not on ${PAGES_URL} as they should:\n${failed.slice(0, 10).map((f) => `  ${f.url}: ${f.why}`).join("\n")}${failed.length > 10 ? `\n  and ${failed.length - 10} more` : ""}`);
   console.log(`${wanted.size} of ${wanted.size} images answer 200, image/svg+xml and the same bytes on ${PAGES_URL}`);

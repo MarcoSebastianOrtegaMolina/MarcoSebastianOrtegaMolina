@@ -66,7 +66,7 @@ jobs:
       - name: Check the result
         run: node pruebas/comprobar.mjs
       - name: Gather the images to publish
-        run: node generador/publicar.mjs --stage "$RUNNER_TEMP/site"
+        run: node generador/publicar.mjs --stage "$RUNNER_TEMP/site" --list "$RUNNER_TEMP/update/published.txt"
       - name: Save the change for the commit job
         run: |
           git add -A
@@ -142,4 +142,4 @@ jobs:
           git push
       - name: Check every published image
         if: needs.publish.result == 'success'
-        run: node generador/publicar.mjs --site
+        run: node generador/publicar.mjs --site "$RUNNER_TEMP/update/published.txt"

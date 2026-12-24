@@ -487,8 +487,8 @@ const act = await import(pathToFileURL(path.join(root, "generador/actualizar.mjs
   if (/secrets\.|pull_request_target|curl |wget /.test(y + pr)) problems.push("secrets, pull_request_target or a download in the shell");
   if (((y + pr).match(/node-version: 22\s*$/gm) || []).length !== uses.filter((l) => l.includes("setup-node")).length) problems.push("Node is not 22");
   const inOrder = (text, what, list) => { const at = list.map((x) => text.indexOf(x)); if (at.some((i) => i < 0) || at.some((i, k) => k && i < at[k - 1])) problems.push(`${what}: steps missing or out of order (${list.join(", ")})`); };
-  inOrder(job("update"), "update", ["Stop if this is not the last commit of main", "fetch-depth: 0", "node generador/actualizar.mjs", "node pruebas/comprobar.mjs", "publicar.mjs --stage", "git diff --cached --binary", "actions/upload-artifact@", "actions/upload-pages-artifact@"]);
-  inOrder(job("commit"), "commit", ["fetch-depth: 0", "actions/download-artifact@", "git apply --index", "if: needs.publish.result != 'success'", "publicar.mjs --failed", "publicar.mjs --readme", "git status --porcelain", "git commit -F", "git push", "if: needs.publish.result == 'success'", "publicar.mjs --site"]);
+  inOrder(job("update"), "update", ["Stop if this is not the last commit of main", "fetch-depth: 0", "node generador/actualizar.mjs", "node pruebas/comprobar.mjs", "publicar.mjs --stage", "--list \"$RUNNER_TEMP/update/published.txt\"", "git diff --cached --binary", "actions/upload-artifact@", "actions/upload-pages-artifact@"]);
+  inOrder(job("commit"), "commit", ["fetch-depth: 0", "actions/download-artifact@", "git apply --index", "if: needs.publish.result != 'success'", "publicar.mjs --failed", "publicar.mjs --readme", "git status --porcelain", "git commit -F", "git push", "if: needs.publish.result == 'success'", "publicar.mjs --site \"$RUNNER_TEMP/update/published.txt\""]);
   inOrder(prJobs.check || "", "check", ["fetch-depth: 0", "node pruebas/comprobar.mjs", "publicar.mjs --readme"]);
   if (/continue-on-error|\|\| true/.test(y + pr)) problems.push("a step that may fail in silence");
   if ((y.match(/41898282\+github-actions\[bot\]@users\.noreply\.github\.com$/gm) || []).length !== 2 || (y.match(/: github-actions\[bot\]$/gm) || []).length !== 2) problems.push("commits are not signed by github-actions[bot]");
@@ -530,8 +530,9 @@ const act = await import(pathToFileURL(path.join(root, "generador/actualizar.mjs
   const commit = (message) => { git("add", "-A"); git("commit", "-q", "-m", message); };
   const readme = (base, ...list) => { for (const f of ["README.md", "README.es.md"]) fs.writeFileSync(path.join(repo, f), list.map((i) => `<img src="${base}assets/${i.name}">`).join("\n")); };
   const pub = (args, answers = {}) => { const r = spawnSync(process.execPath, ["--import", pathToFileURL(path.join(root, "pruebas/red-falsa.mjs")).href, path.join(repo, "generador/publicar.mjs"), ...args], { encoding: "utf8", env: { ...env, RED_FALSA: JSON.stringify(answers) } }); return { status: r.status, text: (r.stdout + r.stderr).trim() }; };
+  const list = path.join(tmp, "published.txt");
   let stages = 0;
-  const stage = () => { const dir = path.join(tmp, `site-${stages++}`); const r = pub(["--stage", dir]); const all = (d) => (fs.existsSync(d) ? fs.readdirSync(d).flatMap((f) => (fs.statSync(path.join(d, f)).isDirectory() ? all(path.join(d, f)) : [path.relative(dir, path.join(d, f)).replace(/\\/g, "/")])) : []); return { ...r, files: all(dir).sort() }; };
+  const stage = () => { const dir = path.join(tmp, `site-${stages++}`); const r = pub(["--stage", dir, "--list", list]); const all = (d) => (fs.existsSync(d) ? fs.readdirSync(d).flatMap((f) => (fs.statSync(path.join(d, f)).isDirectory() ? all(path.join(d, f)) : [path.relative(dir, path.join(d, f)).replace(/\\/g, "/")])) : []); return { ...r, files: all(dir).sort() }; };
   const site = (...list) => list.map((i) => `assets/${i.name}`).sort();
   const same = (a, b) => a.join() === b.join();
   try {
@@ -555,7 +556,11 @@ const act = await import(pathToFileURL(path.join(root, "generador/actualizar.mjs
     const tampered = stage();
     check("P1. an image of today whose content does not match its name: fails and publishes nothing", tampered.status === 1 && !tampered.files.length && /does not match the hash/.test(tampered.text), tampered.text);
     setImages(A, X);
-    // P2: the README asks the site for A and X; the site also has B and D.
+    // P2: the README asks the site for A and X; the site also has B and D. The list is of that moment: the
+    // branch pushed afterwards, with one more image, is not on the site and is not asked for.
+    stage();
+    git("checkout", "-q", "-b", "late"); setImages(A, X, E); commit("late");
+    git("update-ref", "refs/remotes/origin/late", "HEAD"); git("checkout", "-q", "main");
     readme(C.PAGES_URL, A, X);
     const url = (i) => `${C.PAGES_URL}assets/${i.name}`;
     const put = (i, extra = {}) => { const f = path.join(tmp, i.name); fs.writeFileSync(f, i.content); return { file: f, type: "image/svg+xml", ...extra }; };
@@ -564,6 +569,7 @@ const act = await import(pathToFileURL(path.join(root, "generador/actualizar.mjs
     const runs = {
       "every image there": [good, 0, 0, null],
       "an image that is not there yet and then is": [{ ...good, [url(X)]: [put(X, { status: 404 }), put(X)] }, 0, 0, null, "5"],
+      "an image that is there only when the time is up": [{ ...good, [url(X)]: [put(X, { status: 404 }), put(X, { status: 404 }), put(X)] }, 0, 0, null, "3"],
       "an image the README asks for answers 404": [{ ...good, [url(X)]: put(X, { status: 404 }) }, 1, 1, `${X.name}: answered 404`],
       "an image of the version before answers 404": [{ ...good, [url(B)]: put(B, { status: 404 }) }, 0, 1, `${B.name}: answered 404`],
       "an image served as another type": [{ ...good, [url(A)]: put(A, { type: "text/html" }) }, 1, 1, 'content type "text/html"'],
@@ -573,12 +579,15 @@ const act = await import(pathToFileURL(path.join(root, "generador/actualizar.mjs
       "Pages down halfway": [{ [url(A)]: good[url(A)] }, 1, 1, `${X.name}: could not download`],
     };
     for (const [label, [answers, readmeExit, siteExit, word, wait = "0"]] of Object.entries(runs)) {
-      const a = pub(["--readme", "--wait", wait], answers), b = pub(["--site", "--wait", wait], answers);
+      const a = pub(["--readme", "--wait", wait], answers), b = pub(["--site", list, "--wait", wait], answers);
       check(`P2. ${label}: ${readmeExit ? "the README is not committed" : "the README may be committed"}, the check of the whole site ${siteExit ? "fails and says why" : "passes"}`, a.status === readmeExit && b.status === siteExit && (!word || b.text.includes(word)) && (!readmeExit || a.text.includes(word)), `${a.text.split("\n").pop().trim()} | ${b.text.split("\n").pop().trim()}`);
     }
     fs.writeFileSync(path.join(repo, "README.md"), `<img src="${C.PAGES_URL}assets/${E.name}">`);
     const unknown = pub(["--readme", "--wait", "0"], good);
     check("P2. a README that asks for an image this repository does not have: fails and names it", unknown.status === 1 && unknown.text.includes(E.name), unknown.text);
+    fs.writeFileSync(path.join(tmp, "bad.txt"), "not a list\n");
+    const noList = pub(["--site", path.join(tmp, "bad.txt"), "--wait", "0"], good);
+    check("P2. the whole site is checked against the list of what was published, and a file that is not that list fails", noList.status === 1 && /not a list of published images/.test(noList.text), noList.text);
     // P3: Pages did not publish.
     readme(C.PAGES_URL, A, X);
     const needs = pub(["--failed"]);
@@ -587,7 +596,7 @@ const act = await import(pathToFileURL(path.join(root, "generador/actualizar.mjs
     check("P3. Pages did not publish: a README that needs it stays as it was, and one that takes its images from the repository goes on without asking the network", needs.status === 1 && /the README stays as it was/.test(needs.text) && free.status === 0 && offline.status === 0, `${needs.text} | ${free.text} | ${offline.text}`);
     fs.rmSync(path.join(tmp, "shallow"), { recursive: true, force: true });
     const cut = spawnSync("git", ["clone", "-q", "--depth", "1", pathToFileURL(repo).href, path.join(tmp, "shallow")], { encoding: "utf8", env });
-    const short = spawnSync(process.execPath, [path.join(tmp, "shallow/generador/publicar.mjs"), "--stage", path.join(tmp, "site-shallow")], { encoding: "utf8" });
+    const short = spawnSync(process.execPath, [path.join(tmp, "shallow/generador/publicar.mjs"), "--stage", path.join(tmp, "site-shallow"), "--list", path.join(tmp, "shallow.txt")], { encoding: "utf8" });
     check("P1. a checkout without history: fails instead of publishing without the version before", cut.status === 0 && short.status === 1 && /fetch-depth: 0/.test(short.stderr), (short.stderr || cut.stderr).trim());
   } catch (e) { check("P. the images on GitHub Pages", false, e.message); }
   fs.rmSync(tmp, { recursive: true, force: true });
