@@ -14,8 +14,12 @@
 // Daily update: U1 (each embedded cover is the CV's WebP byte for byte), U2 (the data files are in the
 // format generador/actualizar.mjs writes), U3 (actualizar.mjs with today's data changes nothing; with
 // broken data or the network down it fails, says why and changes nothing; offline, through
-// pruebas/red-falsa.mjs; also a write that fails halfway, in a copy), U4 (the workflow: pinned actions,
-// least permissions, concurrency) and U5 (the workflow's caveats are written down).
+// pruebas/red-falsa.mjs; also a write that fails halfway, in a copy), U4 (the workflows: pinned actions,
+// least permissions for each job, order of the steps, concurrency) and U5 (the workflow's caveats are
+// written down).
+// Images on GitHub Pages (generador/publicar.mjs), in a small repository made for the test: P1 (what the
+// site has), P2 (an image that is missing, of another type, with other bytes, or Pages down from the
+// start or halfway: it fails and says why) and P3 (what happens when Pages does not publish).
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -443,33 +447,126 @@ const act = await import(pathToFileURL(path.join(root, "generador/actualizar.mjs
   check("U5. the workflow and actualizar.mjs say that GitHub turns the schedule off after 60 days without activity and how to turn it on, how to undo a change for good, and that a text that does not fit fails every run", !missing.length, missing.join("; ") || "both files");
 }
 
-// ---------- U4: the daily workflow ----------
+// ---------- U4: the workflows ----------
 {
-  const wf = path.join(root, ".github/workflows/actualizar-readme.yml");
-  const y = fs.existsSync(wf) ? fs.readFileSync(wf, "utf8") : "";
-  const lines = y.split("\n");
+  const read = (f) => { const p = path.join(root, ".github/workflows", f); return fs.existsSync(p) ? fs.readFileSync(p, "utf8") : ""; };
+  const y = read("actualizar-readme.yml"), pr = read("comprobar-imagenes.yml");
   const problems = [];
-  if (!y) problems.push("no workflow");
-  const uses = lines.filter((l) => /^\s*-?\s*uses:/.test(l));
-  for (const l of uses) if (!/uses: [\w.-]+\/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+\s*$/.test(l)) problems.push(`not pinned by full SHA with its version: ${l.trim()}`);
-  const pins = { "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", "actions/setup-node": "949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0" };
-  for (const [a, pin] of Object.entries(pins)) if (!uses.some((l) => l.includes(`${a}@${pin}`))) problems.push(`${a} is not ${pin}`);
-  const perm = lines.findIndex((l) => l === "permissions:");
-  const permBlock = [];
-  for (let i = perm + 1; perm >= 0 && i < lines.length && /^\s+\S/.test(lines[i]); i++) permBlock.push(lines[i].trim());
-  if (perm < 0 || permBlock.join("|") !== "contents: write") problems.push(`permissions: ${permBlock.join(", ") || "missing"}`);
-  if (lines.filter((l) => /^\s*permissions:/.test(l)).length !== 1) problems.push("permissions set more than once");
+  if (!y || !pr) problems.push("a workflow is missing");
+  const pins = { "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", "actions/setup-node": "949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0",
+    "actions/upload-artifact": "cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2", "actions/download-artifact": "9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2",
+    "actions/upload-pages-artifact": "184611a949513b20f61dfa428290541c8711cfdf # v5.0.1", "actions/deploy-pages": "368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1" };
+  const uses = (y + pr).split("\n").filter((l) => /^\s*-?\s*uses:/.test(l));
+  for (const l of uses) {
+    const m = /uses: ([\w.-]+\/[\w.-]+)@([0-9a-f]{40} # v\d+\.\d+\.\d+)\s*$/.exec(l);
+    if (!m) problems.push(`not pinned by full SHA with its version: ${l.trim()}`);
+    else if (pins[m[1]] !== m[2]) problems.push(`${m[1]} is not ${pins[m[1]] || "an expected action"}`);
+  }
+  for (const a of Object.keys(pins)) if (!uses.some((l) => l.includes(`${a}@`))) problems.push(`${a} is not used`);
+  // The text of each job, and the permissions each block declares.
+  const jobsOf = (text) => Object.fromEntries((text.split(/^jobs:\n/m)[1] || "").split(/^(?=  [\w-]+:\n)/m).filter((b) => b.trim()).map((b) => [b.match(/^  ([\w-]+):/)[1], b]));
+  const perms = (text) => [...text.matchAll(/^( *)permissions:(.*)\n((?:\1 +\S.*\n)*)/gm)].map((m) => (m[2].trim() || m[3].trim().split(/\s*\n\s*/).join("|")));
+  const jobs = jobsOf(y), prJobs = jobsOf(pr);
+  const expect = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) problems.push(`${what}: ${JSON.stringify(got)}, expected ${JSON.stringify(want)}`); };
+  expect("jobs", [...Object.keys(jobs), ...Object.keys(prJobs)], ["update", "publish", "commit", "check"]);
+  expect("permissions by default", [perms(y.split(/^jobs:/m)[0]), perms(pr.split(/^jobs:/m)[0])], [["contents: read"], ["contents: read"]]);
+  expect("permissions of each job", Object.fromEntries(Object.entries({ ...jobs, ...prJobs }).map(([k, t]) => [k, perms(t)])), { update: [], publish: ["pages: write|id-token: write"], commit: ["contents: write"], check: [] });
+  const job = (k) => jobs[k] || "";
+  // The job that can publish runs that one action and no command.
+  expect("steps of the publish job", job("publish").split("\n").filter((l) => /^      - |^\s+run:/.test(l)).length, 1);
+  if (!/needs: update\n/.test(job("publish")) || !/environment: github-pages\n/.test(job("publish"))) problems.push("publish must need update and use the github-pages environment");
+  if (!/needs: \[update, publish\]\n/.test(job("commit")) || !job("commit").includes(`if: "!cancelled() && needs.update.result == 'success'"`)) problems.push("commit must wait for update and publish, and need update");
   if (!/^concurrency:\n\s+group: \S+/m.test(y)) problems.push("no concurrency group");
   const cron = (y.match(/cron: "([^"]+)"/) || [])[1];
   if (!cron || cron.split(" ")[0] === "0" || cron.split(" ").slice(2).join(" ") !== "* * *") problems.push(`schedule: ${cron || "none"} (once a day, not on the hour)`);
   if (!/^\s+workflow_dispatch:/m.test(y)) problems.push("no workflow_dispatch");
-  if (y.includes("${{")) problems.push("expressions in the workflow");
-  if (/secrets\.|pull_request_target|curl |wget /.test(y)) problems.push("secrets, pull_request_target or a download in the shell");
-  if (!/node-version: 22\s*$/m.test(y)) problems.push("Node is not 22");
-  const steps = ["node generador/actualizar.mjs", "node pruebas/comprobar.mjs", "git status --porcelain", "git commit -F", "git push"].map((s) => y.indexOf(s));
-  if (steps.some((i) => i < 0) || steps.some((i, k) => k && i < steps[k - 1])) problems.push("steps missing or out of order (update, check, look for changes, commit, push)");
+  if (!/^on:\n  pull_request:\n/m.test(pr) || /schedule:|workflow_dispatch:|push:/.test(pr)) problems.push("comprobar-imagenes.yml must run on pull requests only");
+  if ((y + pr).replace(/\$\{\{ runner\.temp \}\}/g, "").includes("${{")) problems.push("expressions in a workflow other than runner.temp");
+  if (/secrets\.|pull_request_target|curl |wget /.test(y + pr)) problems.push("secrets, pull_request_target or a download in the shell");
+  if (((y + pr).match(/node-version: 22\s*$/gm) || []).length !== uses.filter((l) => l.includes("setup-node")).length) problems.push("Node is not 22");
+  const inOrder = (text, what, list) => { const at = list.map((x) => text.indexOf(x)); if (at.some((i) => i < 0) || at.some((i, k) => k && i < at[k - 1])) problems.push(`${what}: steps missing or out of order (${list.join(", ")})`); };
+  inOrder(job("update"), "update", ["fetch-depth: 0", "node generador/actualizar.mjs", "node pruebas/comprobar.mjs", "publicar.mjs --stage", "git diff --cached --binary", "actions/upload-artifact@", "actions/upload-pages-artifact@"]);
+  inOrder(job("commit"), "commit", ["fetch-depth: 0", "actions/download-artifact@", "git apply --index", "if: needs.publish.result != 'success'", "publicar.mjs --failed", "publicar.mjs --readme", "git status --porcelain", "git commit -F", "git push", "if: needs.publish.result == 'success'", "publicar.mjs --site"]);
+  inOrder(prJobs.check || "", "check", ["fetch-depth: 0", "node pruebas/comprobar.mjs", "publicar.mjs --readme"]);
+  if (/continue-on-error|\|\| true/.test(y + pr)) problems.push("a step that may fail in silence");
   if ((y.match(/41898282\+github-actions\[bot\]@users\.noreply\.github\.com$/gm) || []).length !== 2 || (y.match(/: github-actions\[bot\]$/gm) || []).length !== 2) problems.push("commits are not signed by github-actions[bot]");
-  check("U4. the workflow: actions pinned by full SHA (checkout v7.0.1, setup-node v7.1.0), contents: write only, concurrency, daily off the hour and by hand, Node 22, no expressions or secrets, update then check then commit as github-actions[bot] only if something changed", !problems.length, problems.join("; ") || `${uses.length} actions, cron ${cron}`);
+  check("U4. the workflows: official actions pinned by full SHA, read-only but for publish (Pages, and it runs no code of the repository) and commit (contents), concurrency, daily off the hour and by hand, Node 22, no secrets and no expressions but runner.temp; update, publish, check the images and only then commit as github-actions[bot] if something changed", !problems.length, problems.join("; ") || `${uses.length} uses of ${Object.keys(pins).length} actions, cron ${cron}`);
+}
+
+// ---------- P: the images on GitHub Pages (generador/publicar.mjs) ----------
+// In a small repository made here, with tiny images and history of its own; the site is a test double.
+{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "publicar-"));
+  const repo = path.join(tmp, "repo");
+  const env = { ...process.env, GIT_AUTHOR_NAME: "test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "test", GIT_COMMITTER_EMAIL: "test@example.invalid" };
+  const git = (...args) => { const r = spawnSync("git", ["-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8", env }); if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`); return r.stdout.trim(); };
+  const image = (id) => { const content = `<svg xmlns="http://www.w3.org/2000/svg"><title>${id}</title></svg>`; return { name: `en-${id}-${crypto.createHash("sha256").update(content).digest("hex").slice(0, 8)}.svg`, content }; };
+  const [A, B, X, D, E] = ["a", "b", "c", "d", "e"].map(image);
+  const setImages = (...list) => { fs.rmSync(path.join(repo, "assets"), { recursive: true, force: true }); fs.mkdirSync(path.join(repo, "assets")); for (const i of list) fs.writeFileSync(path.join(repo, "assets", i.name), i.content); };
+  const commit = (message) => { git("add", "-A"); git("commit", "-q", "-m", message); };
+  const readme = (base, ...list) => { for (const f of ["README.md", "README.es.md"]) fs.writeFileSync(path.join(repo, f), list.map((i) => `<img src="${base}assets/${i.name}">`).join("\n")); };
+  const pub = (args, answers = {}) => { const r = spawnSync(process.execPath, ["--import", pathToFileURL(path.join(root, "pruebas/red-falsa.mjs")).href, path.join(repo, "generador/publicar.mjs"), ...args], { encoding: "utf8", env: { ...env, RED_FALSA: JSON.stringify(answers) } }); return { status: r.status, text: (r.stdout + r.stderr).trim() }; };
+  let stages = 0;
+  const stage = () => { const dir = path.join(tmp, `site-${stages++}`); const r = pub(["--stage", dir]); const all = (d) => (fs.existsSync(d) ? fs.readdirSync(d).flatMap((f) => (fs.statSync(path.join(d, f)).isDirectory() ? all(path.join(d, f)) : [path.relative(dir, path.join(d, f)).replace(/\\/g, "/")])) : []); return { ...r, files: all(dir).sort() }; };
+  const site = (...list) => list.map((i) => `assets/${i.name}`).sort();
+  const same = (a, b) => a.join() === b.join();
+  try {
+    fs.mkdirSync(path.join(repo, "generador"), { recursive: true });
+    for (const f of fs.readdirSync(path.join(root, "generador")).filter((f) => /\.(mjs|json)$/.test(f))) fs.copyFileSync(path.join(root, "generador", f), path.join(repo, "generador", f));
+    git("init", "-q", "-b", "main");
+    setImages(A, B); readme("", A, B); commit("one");
+    setImages(A, X); readme("", A, X); commit("two");
+    fs.writeFileSync(path.join(repo, "other.txt"), "x"); commit("no images changed");
+    // A branch not merged yet, with an image and with files that must never reach the site.
+    git("checkout", "-q", "-b", "draft");
+    setImages(A, X, D, { name: image("f").name, content: "<svg/>" }, { name: "notes.html", content: "<p>no</p>" }); commit("draft");
+    git("update-ref", "refs/remotes/origin/draft", "HEAD"); git("checkout", "-q", "main");
+    const quiet = stage();
+    check("P1. the site has today's images, those of the version before the last change and those of branches not merged yet, and nothing else of the repository", quiet.status === 0 && same(quiet.files, site(A, X, B, D)), quiet.text);
+    check("P1. a file of a branch that is not a generated image, or whose content does not match its name, is left out and said", /left out, branch draft: notes\.html/.test(quiet.text) && new RegExp(`left out, branch draft: ${image("f").name}: its content does not match`).test(quiet.text), quiet.text);
+    setImages(A, E);
+    const changed = stage();
+    check("P1. when the images change, those of the README in main stay on the site and those of the one before leave it", changed.status === 0 && same(changed.files, site(A, E, X, D)), changed.text);
+    setImages(A, { name: X.name, content: X.content + " " });
+    const tampered = stage();
+    check("P1. an image of today whose content does not match its name: fails and publishes nothing", tampered.status === 1 && !tampered.files.length && /does not match the hash/.test(tampered.text), tampered.text);
+    setImages(A, X);
+    // P2: the README asks the site for A and X; the site also has B and D.
+    readme(C.PAGES_URL, A, X);
+    const url = (i) => `${C.PAGES_URL}assets/${i.name}`;
+    const put = (i, extra = {}) => { const f = path.join(tmp, i.name); fs.writeFileSync(f, i.content); return { file: f, type: "image/svg+xml", ...extra }; };
+    const good = Object.fromEntries([A, X, B, D].map((i) => [url(i), put(i)]));
+    const other = path.join(tmp, "other.svg"); fs.writeFileSync(other, "<svg/>");
+    const runs = {
+      "every image there": [good, 0, 0, null],
+      "an image that is not there yet and then is": [{ ...good, [url(X)]: [put(X, { status: 404 }), put(X)] }, 0, 0, null, "5"],
+      "an image the README asks for answers 404": [{ ...good, [url(X)]: put(X, { status: 404 }) }, 1, 1, `${X.name}: answered 404`],
+      "an image of the version before answers 404": [{ ...good, [url(B)]: put(B, { status: 404 }) }, 0, 1, `${B.name}: answered 404`],
+      "an image served as another type": [{ ...good, [url(A)]: put(A, { type: "text/html" }) }, 1, 1, 'content type "text/html"'],
+      "an image with other bytes": [{ ...good, [url(A)]: { file: other, type: "image/svg+xml" } }, 1, 1, "different bytes"],
+      "an address that redirects": [{ ...good, [url(A)]: put(A, { status: 301 }) }, 1, 1, "answered 301"],
+      "Pages down": [{}, 1, 1, "could not download (ENOTFOUND)"],
+      "Pages down halfway": [{ [url(A)]: good[url(A)] }, 1, 1, `${X.name}: could not download`],
+    };
+    for (const [label, [answers, readmeExit, siteExit, word, wait = "0"]] of Object.entries(runs)) {
+      const a = pub(["--readme", "--wait", wait], answers), b = pub(["--site", "--wait", wait], answers);
+      check(`P2. ${label}: ${readmeExit ? "the README is not committed" : "the README may be committed"}, the check of the whole site ${siteExit ? "fails and says why" : "passes"}`, a.status === readmeExit && b.status === siteExit && (!word || b.text.includes(word)) && (!readmeExit || a.text.includes(word)), `${a.text.split("\n").pop().trim()} | ${b.text.split("\n").pop().trim()}`);
+    }
+    fs.writeFileSync(path.join(repo, "README.md"), `<img src="${C.PAGES_URL}assets/${E.name}">`);
+    const unknown = pub(["--readme", "--wait", "0"], good);
+    check("P2. a README that asks for an image this repository does not have: fails and names it", unknown.status === 1 && unknown.text.includes(E.name), unknown.text);
+    // P3: Pages did not publish.
+    readme(C.PAGES_URL, A, X);
+    const needs = pub(["--failed"]);
+    readme("", A, X);
+    const free = pub(["--failed"]), offline = pub(["--readme", "--wait", "0"]);
+    check("P3. Pages did not publish: a README that needs it stays as it was, and one that takes its images from the repository goes on without asking the network", needs.status === 1 && /the README stays as it was/.test(needs.text) && free.status === 0 && offline.status === 0, `${needs.text} | ${free.text} | ${offline.text}`);
+    fs.rmSync(path.join(tmp, "shallow"), { recursive: true, force: true });
+    const cut = spawnSync("git", ["clone", "-q", "--depth", "1", pathToFileURL(repo).href, path.join(tmp, "shallow")], { encoding: "utf8", env });
+    const short = spawnSync(process.execPath, [path.join(tmp, "shallow/generador/publicar.mjs"), "--stage", path.join(tmp, "site-shallow")], { encoding: "utf8" });
+    check("P1. a checkout without history: fails instead of publishing without the version before", cut.status === 0 && short.status === 1 && /fetch-depth: 0/.test(short.stderr), (short.stderr || cut.stderr).trim());
+  } catch (e) { check("P. the images on GitHub Pages", false, e.message); }
+  fs.rmSync(tmp, { recursive: true, force: true });
 }
 
 // ---------- B3: the logos' license note ----------

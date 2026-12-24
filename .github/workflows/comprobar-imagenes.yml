@@ -1,0 +1,30 @@
+# On every pull request that is not a draft: the checks of the README, and that every image it asks
+# GitHub Pages for is already published. Merge only when it is green: a README merged before its images
+# would show them broken. To publish the images of a branch, see actualizar-readme.yml.
+# It only reads: no secrets, no writing, nothing is published from here.
+name: Check the README images
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: "!github.event.pull_request.draft"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Check the README
+        run: node pruebas/comprobar.mjs
+      - name: Check that every image it asks for is published
+        run: node generador/publicar.mjs --readme --wait 30

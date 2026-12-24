@@ -41,3 +41,14 @@ export const ANIMATED_ROWS = ["hero", "status"];
 export const MAX_DATA = 256 * 1024; // bytes of cv/perfil.json
 export const MAX_COVER = 400 * 1024; // bytes per cover (embedded as base64, it must still fit MAX_SVG)
 export const FETCH_TIMEOUT_MS = 20000;
+
+// GitHub Pages site of this repository. The daily workflow publishes assets/ there, and nothing else.
+export const PAGES_URL = "https://marcosebastianortegamolina.github.io/MarcoSebastianOrtegaMolina/";
+
+// What generador/publicar.mjs allows: bytes of the whole published site (the Pages limit is 1 GB), how
+// long it waits for one answer, how many images it asks for at once, and how long it keeps asking for an
+// image that does not answer well yet (a deployment takes a moment to reach every server).
+export const MAX_SITE = 500 * 1024 * 1024;
+export const CHECK_TIMEOUT_MS = 20000;
+export const CHECK_AT_ONCE = 8;
+export const CHECK_WAIT_S = 180;
