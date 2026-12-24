@@ -19,7 +19,8 @@
 // written down).
 // Images on GitHub Pages (generador/publicar.mjs), in a small repository made for the test: P1 (what the
 // site has), P2 (an image that is missing, of another type, with other bytes, or Pages down from the
-// start or halfway: it fails and says why) and P3 (what happens when Pages does not publish).
+// start or halfway: it fails and says why), P3 (what happens when Pages does not publish) and P4 (an old
+// run that is repeated publishes nothing).
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -472,8 +473,9 @@ const act = await import(pathToFileURL(path.join(root, "generador/actualizar.mjs
   expect("permissions by default", [perms(y.split(/^jobs:/m)[0]), perms(pr.split(/^jobs:/m)[0])], [["contents: read"], ["contents: read"]]);
   expect("permissions of each job", Object.fromEntries(Object.entries({ ...jobs, ...prJobs }).map(([k, t]) => [k, perms(t)])), { update: [], publish: ["pages: write|id-token: write"], commit: ["contents: write"], check: [] });
   const job = (k) => jobs[k] || "";
-  // The job that can publish runs that one action and no command.
-  expect("steps of the publish job", job("publish").split("\n").filter((l) => /^      - |^\s+run:/.test(l)).length, 1);
+  // The job that can publish has the check of the commit and that one action: no checkout, so no code of
+  // the repository.
+  expect("steps of the publish job", job("publish").split("\n").filter((l) => /^      - /.test(l)).map((l) => l.trim().replace(/@.*/, "")), ["- name: Stop if this is not the last commit of main", "- uses: actions/deploy-pages"]);
   if (!/needs: update\n/.test(job("publish")) || !/environment: github-pages\n/.test(job("publish"))) problems.push("publish must need update and use the github-pages environment");
   if (!/needs: \[update, publish\]\n/.test(job("commit")) || !job("commit").includes(`if: "!cancelled() && needs.update.result == 'success'"`)) problems.push("commit must wait for update and publish, and need update");
   if (!/^concurrency:\n\s+group: \S+/m.test(y)) problems.push("no concurrency group");
@@ -485,12 +487,34 @@ const act = await import(pathToFileURL(path.join(root, "generador/actualizar.mjs
   if (/secrets\.|pull_request_target|curl |wget /.test(y + pr)) problems.push("secrets, pull_request_target or a download in the shell");
   if (((y + pr).match(/node-version: 22\s*$/gm) || []).length !== uses.filter((l) => l.includes("setup-node")).length) problems.push("Node is not 22");
   const inOrder = (text, what, list) => { const at = list.map((x) => text.indexOf(x)); if (at.some((i) => i < 0) || at.some((i, k) => k && i < at[k - 1])) problems.push(`${what}: steps missing or out of order (${list.join(", ")})`); };
-  inOrder(job("update"), "update", ["fetch-depth: 0", "node generador/actualizar.mjs", "node pruebas/comprobar.mjs", "publicar.mjs --stage", "git diff --cached --binary", "actions/upload-artifact@", "actions/upload-pages-artifact@"]);
+  inOrder(job("update"), "update", ["Stop if this is not the last commit of main", "fetch-depth: 0", "node generador/actualizar.mjs", "node pruebas/comprobar.mjs", "publicar.mjs --stage", "git diff --cached --binary", "actions/upload-artifact@", "actions/upload-pages-artifact@"]);
   inOrder(job("commit"), "commit", ["fetch-depth: 0", "actions/download-artifact@", "git apply --index", "if: needs.publish.result != 'success'", "publicar.mjs --failed", "publicar.mjs --readme", "git status --porcelain", "git commit -F", "git push", "if: needs.publish.result == 'success'", "publicar.mjs --site"]);
   inOrder(prJobs.check || "", "check", ["fetch-depth: 0", "node pruebas/comprobar.mjs", "publicar.mjs --readme"]);
   if (/continue-on-error|\|\| true/.test(y + pr)) problems.push("a step that may fail in silence");
   if ((y.match(/41898282\+github-actions\[bot\]@users\.noreply\.github\.com$/gm) || []).length !== 2 || (y.match(/: github-actions\[bot\]$/gm) || []).length !== 2) problems.push("commits are not signed by github-actions[bot]");
-  check("U4. the workflows: official actions pinned by full SHA, read-only but for publish (Pages, and it runs no code of the repository) and commit (contents), concurrency, daily off the hour and by hand, Node 22, no secrets and no expressions but runner.temp; update, publish, check the images and only then commit as github-actions[bot] if something changed", !problems.length, problems.join("; ") || `${uses.length} uses of ${Object.keys(pins).length} actions, cron ${cron}`);
+  check("U4. the workflows: official actions pinned by full SHA, read-only but for publish (Pages, and it has no code of the repository) and commit (contents), concurrency, daily off the hour and by hand, Node 22, no secrets and no expressions but runner.temp; update, publish, check the images and only then commit as github-actions[bot] if something changed", !problems.length, problems.join("; ") || `${uses.length} uses of ${Object.keys(pins).length} actions, cron ${cron}`);
+}
+
+// ---------- P4: an old run that is repeated publishes nothing ----------
+// The step of the workflow itself, run as it is written, against a repository made here: "Re-run all
+// jobs" starts at update and "Re-run failed jobs" may start at publish; both keep their old commit.
+{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "corrida-vieja-"));
+  try {
+    const y = fs.readFileSync(path.join(root, ".github/workflows/actualizar-readme.yml"), "utf8");
+    const steps = [...y.matchAll(/^      - name: Stop if this is not the last commit of main\n        run: \|\n((?:          .*\n)+)/gm)].map((m) => m[1].replace(/^          /gm, ""));
+    const repo = path.join(tmp, "someone/profile");
+    fs.mkdirSync(repo, { recursive: true });
+    const git = (...args) => { const r = spawnSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8" }); if (r.status !== 0) throw new Error(`git ${args[0]}: ${r.stderr}`); return r.stdout.trim(); };
+    git("init", "-q", "-b", "main"); git("commit", "-q", "--allow-empty", "-m", "one");
+    const old = git("rev-parse", "HEAD"); git("commit", "-q", "--allow-empty", "-m", "two");
+    const last = git("rev-parse", "HEAD");
+    const bash = process.platform === "win32" ? path.resolve(git("--exec-path"), "../../../bin/bash.exe") : "bash";
+    const step = (text, sha, name = "someone/profile") => spawnSync(bash, ["-e", "-c", text], { cwd: tmp, encoding: "utf8", env: { ...process.env, GITHUB_SERVER_URL: pathToFileURL(tmp).href, GITHUB_REPOSITORY: name, GITHUB_SHA: sha } });
+    const got = steps.map((t) => [step(t, last), step(t, old), step(t, last, "someone/unreachable")].map((r) => r.status));
+    check("P4. update and publish go on with the last commit of main, and stop, saying why, in a run of an older commit or if GitHub does not answer", steps.length === 2 && steps[0] === steps[1] && got.every(([a, b, c]) => a === 0 && b === 1 && c !== 0) && /not the last commit of main/.test(step(steps[0], old).stdout), `${steps.length} steps, exits ${JSON.stringify(got)}`);
+  } catch (e) { check("P4. an old run that is repeated publishes nothing", false, e.message); }
+  fs.rmSync(tmp, { recursive: true, force: true });
 }
 
 // ---------- P: the images on GitHub Pages (generador/publicar.mjs) ----------

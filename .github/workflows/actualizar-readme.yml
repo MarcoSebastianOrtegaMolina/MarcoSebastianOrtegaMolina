@@ -10,6 +10,10 @@
 # then commit the README that asks for them. If Pages fails halfway, the run ends in red and a README
 # that needs the site stays as it was. What the site has, and why, is in generador/publicar.mjs.
 #
+# Do not repeat an old run ("Re-run"): it keeps its old commit, and would publish a site without images
+# that main asks for by now. "update" and "publish" stop if main has moved on (publish too, because it
+# can be repeated alone, with the images gathered back then). Start a new run instead.
+#
 # Changing the images by hand (a design change, in a branch): push the branch, run this workflow from
 # main ("Run workflow"), which also publishes the images of the branches not merged yet, and merge when
 # the check of the pull request (comprobar-imagenes.yml) is green.
@@ -41,6 +45,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Stop if this is not the last commit of main
+        run: |
+          tip="$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main)"
+          if [ "${tip%%[[:space:]]*}" != "$GITHUB_SHA" ]; then
+            echo "::error::This run is of $GITHUB_SHA, which is not the last commit of main now. Its site could lack images that main asks for, so nothing is published. Start a new run from the Actions tab (Run workflow) instead of repeating this one."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the images of the version before and of the branches
@@ -78,6 +89,13 @@ jobs:
       id-token: write
     environment: github-pages
     steps:
+      - name: Stop if this is not the last commit of main
+        run: |
+          tip="$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main)"
+          if [ "${tip%%[[:space:]]*}" != "$GITHUB_SHA" ]; then
+            echo "::error::This run is of $GITHUB_SHA, which is not the last commit of main now. Its site could lack images that main asks for, so nothing is published. Start a new run from the Actions tab (Run workflow) instead of repeating this one."
+            exit 1
+          fi
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   commit:
