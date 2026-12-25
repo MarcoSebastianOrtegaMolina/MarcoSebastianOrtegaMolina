@@ -45,7 +45,7 @@ export function loadAll() {
 }
 
 // override: a data file (or "-") that replaces the file of the language it declares.
-export function buildFromDisk(override = null) {
+export function buildFromDisk(override = null, imageBase) {
   const datas = {};
   for (const lang of LANGS) {
     const d = readData(path.join(root, `datos/perfil.${lang}.json`));
@@ -53,7 +53,7 @@ export function buildFromDisk(override = null) {
     datas[lang] = d;
   }
   if (override) { const d = readData(override); datas[d.lang] = d; }
-  return build(datas, loadAll());
+  return build(datas, loadAll(), imageBase);
 }
 
 // What writing a build would change on disk: images to write, images no longer used, READMEs that differ.

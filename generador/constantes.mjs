@@ -44,6 +44,11 @@ export const FETCH_TIMEOUT_MS = 20000;
 
 // GitHub Pages site of this repository. The daily workflow publishes assets/ there, and nothing else.
 export const PAGES_URL = "https://marcosebastianortegamolina.github.io/MarcoSebastianOrtegaMolina/";
+// Where the README takes its images from. To go back to the files of this repository, as it was until
+// 2026-12-24, change this one line to: export const IMAGE_BASE = "";
+// The next run of the daily workflow (or `node generador/generar.mjs`) rewrites both READMEs, also with
+// Pages down. The site has to stay on for a while: saved copies of the page still ask it for images.
+export const IMAGE_BASE = PAGES_URL;
 
 // What generador/publicar.mjs allows: bytes of the whole published site (the Pages limit is 1 GB), how
 // long it waits for one answer, how many images it asks for at once, and how long it keeps asking for an

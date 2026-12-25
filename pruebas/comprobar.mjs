@@ -17,6 +17,8 @@
 // pruebas/red-falsa.mjs; also a write that fails halfway, in a copy), U4 (the workflows: pinned actions,
 // least permissions for each job, order of the steps, concurrency) and U5 (the workflow's caveats are
 // written down).
+// I1 (every image of the READMEs starts with IMAGE_BASE and is in assets/) and I2 (without that base the
+// READMEs are, byte for byte, the ones with relative images).
 // Images on GitHub Pages (generador/publicar.mjs), in a small repository made for the test: P1 (what the
 // site has), P2 (an image that is missing, of another type, with other bytes, or Pages down from the
 // start or halfway: it fails and says why), P3 (what happens when Pages does not publish) and P4 (an old
@@ -208,6 +210,26 @@ check(`3. ${svgs.length} SVG: well-formed, no http but the namespace, no script,
 const readmes = Object.fromEntries(["README.md", "README.es.md"].map((f) => [f, fs.readFileSync(path.join(root, f), "utf8")]));
 const OTHER = { "README.md": "README.es.md", "README.es.md": "README.md" };
 const used = new Set();
+// The rest of the checks read the READMEs with relative images, whatever the base is.
+const BASE = C ? C.IMAGE_BASE : "";
+const published = readmes;
+const relative = (t) => t.replaceAll(`="${BASE}assets/`, '="assets/');
+{
+  const bad = [], prefix = `${BASE}assets/`;
+  if (BASE && BASE !== C.PAGES_URL) bad.push(`IMAGE_BASE is neither empty nor PAGES_URL: ${BASE}`);
+  let count = 0;
+  for (const [file, readme] of Object.entries(published)) for (const [, tag, attrs] of readme.matchAll(/<(img|source)\b([^>]*)>/g)) {
+    count++;
+    const m = new RegExp(`\\s${tag === "img" ? "src" : "srcset"}="([^"]*)"`).exec(attrs), url = m ? m[1] : "";
+    if (!url.startsWith(prefix)) bad.push(`${file}: ${url || `<${tag}> without an image`} does not start with ${prefix}`);
+    else if (!svgs.includes(url.slice(prefix.length))) bad.push(`${file}: ${url.slice(prefix.length)} is not in assets/`);
+  }
+  check("I1. every image of the READMEs starts with IMAGE_BASE and exists in assets/", count > 0 && !bad.length, bad.slice(0, 3).join("; ") || `${count} addresses, base ${BASE || "empty"}`);
+  const bare = gen.buildFromDisk(null, "").readmes;
+  const differ = Object.keys(published).filter((f) => bare[f] !== relative(published[f]) || /https?:[^"]*assets\//.test(bare[f]));
+  check("I2. with an empty base the generator gives the same READMEs byte for byte, but for that base before each image", Object.keys(bare).length === 2 && !differ.length, differ.join(", ") || Object.entries(bare).map(([f, t]) => `${f} ${crypto.createHash("sha256").update(t).digest("hex").slice(0, 12)}`).join(", "));
+}
+for (const f of Object.keys(readmes)) readmes[f] = relative(readmes[f]);
 for (const [file, readme] of Object.entries(readmes)) {
   const hrefs = [...readme.matchAll(/href="([^"]*)"/g)].map((m) => m[1].replace(/&amp;/g, "&"));
   const outside = hrefs.filter((h) => !h.startsWith("https://www.kairomx.tech/") && h !== OTHER[file]);

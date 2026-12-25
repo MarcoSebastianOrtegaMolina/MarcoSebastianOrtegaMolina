@@ -46,7 +46,10 @@ const THRESHOLD = 32; // a pixel differs if a channel changes by more than 32/25
 fs.mkdirSync(OUT, { recursive: true });
 const save = (name, buf) => fs.writeFileSync(path.join(OUT, name), buf);
 const r3 = (x) => Math.round(x * 1000) / 1000;
-const baseOf = (src) => decodeURIComponent(String(src).split("?")[0].split("/").pop()).replace(/-[0-9a-f]{8}\.svg$/, "");
+// GitHub shows an image from another site through its proxy: camo.githubusercontent.com/<digest>/<the
+// address, in hexadecimal>.
+const addressOf = (src) => { const m = /^https:\/\/camo\.githubusercontent\.com\/[0-9a-f]+\/([0-9a-f]+)/.exec(String(src)); return m ? Buffer.from(m[1], "hex").toString("utf8") : String(src); };
+const baseOf = (src) => decodeURIComponent(addressOf(src).split("?")[0].split("/").pop()).replace(/-[0-9a-f]{8}\.svg$/, "");
 const fileUrl = (p) => pathToFileURL(p).href;
 
 const readme = fs.readFileSync(path.join(ROOT, README), "utf8");
@@ -178,7 +181,7 @@ async function logoContrast(lab, png, imgBox, box) {
 // A page that shows a README the way GitHub lays it out (its column width, paragraphs 16 px apart),
 // with the images from a local folder. Used by checks 11 and 12, which need no network.
 function localPage(file, html, assetsDir, width, theme) {
-  const md = html.replace(/<!--.*?-->/s, "").replace(/assets\//g, pathToFileURL(assetsDir).href + "/");
+  const md = html.replace(/<!--.*?-->/s, "").replace(/="(?:https:\/\/[^"]*\/)?assets\//g, `="${pathToFileURL(assetsDir).href}/`);
   fs.writeFileSync(file, `<!doctype html><meta charset="utf-8"><style>body{margin:0;background:${theme === "dark" ? "#0d1117" : "#ffffff"}}article{width:${width}px;margin:16px}p{margin:0 0 16px}img{max-width:100%;box-sizing:content-box}</style><article class="markdown-body">${md}</article>`);
   return pathToFileURL(file).href;
 }
