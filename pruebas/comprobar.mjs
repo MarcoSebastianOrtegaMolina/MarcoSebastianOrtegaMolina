@@ -341,7 +341,9 @@ if (C) {
 
 // ---------- M3: the middle layout keeps the approved buttons ----------
 // One label line per button (icon above), at least 9 units between the label and each side of its
-// button, and the header as tall as the approved one (387 units in ae1a6a3) in English.
+// button, and the English header as tall as the approved one (387 units in ae1a6a3), which has two
+// lines of role, two of title and two of pitch. The daily update brings the text from the CV: each
+// line it saves lowers the header by that line and nothing else. It may never be taller than 387.
 {
   const problems = [];
   for (const f of built.files.filter((f) => f.row === "buttons" && f.layout === "tab" && f.theme === "dark")) {
@@ -354,8 +356,13 @@ if (C) {
     }
   }
   const h = built.langs.en.sizes.tab.height;
-  if (h !== 387) problems.push(`English middle header ${h} units tall (approved: 387)`);
-  check("M3. middle layout: one label line per button, 9 units or more to each side, English header 387 units tall", !problems.length, problems.slice(0, 4).join("; ") || "6 buttons");
+  const { texts } = built.files.find((f) => f.base === "en-hero-tab-dark");
+  // Units per line of each text in the middle layout.
+  const LINE = { role: 15, title: 29, pitch: 18.5 };
+  const saved = Object.entries(LINE).reduce((sum, [label, unit]) => sum + (2 - texts.filter((t) => t.label.startsWith(label)).length) * unit, 0);
+  if (h > 387) problems.push(`English middle header ${h} units tall (approved: 387 at most)`);
+  else if (Math.abs(387 - saved - h) >= 1) problems.push(`English middle header ${h} units tall (approved: ${387 - saved} with its lines of text)`);
+  check("M3. middle layout: one label line per button, 9 units or more to each side, English header 387 units tall, or lower by the lines of text it saves", !problems.length, problems.slice(0, 4).join("; ") || `6 buttons, header ${h}`);
 }
 
 // ---------- U1: each embedded cover is the CV's own WebP, byte for byte ----------
